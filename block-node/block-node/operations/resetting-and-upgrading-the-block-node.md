@@ -256,8 +256,8 @@ grpcurl -plaintext -emit-defaults \
 
 A change of the TSS library can change the ledger ID of every TSS network and the TSS block signatures it accepts. BN 0.45.0 is such a change (see the
 [compatibility fence at BN 0.45.0](./version-compatibility.md#compatibility-fence-at-bn-0450--cn-0790--mn-01660)). The Block Node keeps its TSS data (the ledger ID and an
-informational Roster) in `/opt/hiero/block-node/application-state/tss-bootstrap-roster.json` (`app.state.tssBootstrapFilePath`) on the application state volume, so an upgrade
-carries the old ledger ID over. Every new TSS block then fails verification with `BAD_BLOCK_PROOF`; the first one logs a WARNING
+informational Roster) in `/opt/hiero/block-node/application-state/tss-bootstrap-roster.json` (`app.state.tssBootstrapFilePath`) on the application state volume, next to
+`tss-history.json` (`app.state.tssHistoryFilePath`), which lists every TSS data the node has installed, by block range. An upgrade carries the old ledger ID over. Every new TSS block then fails verification with `BAD_BLOCK_PROOF`; the first one logs a WARNING
 `The TSS library <version> rejected the block signature or the ledger id of the TSS data valid from block <N>` (the following ones log the library's reason at DEBUG).
 
 This only concerns environments that run with TSS enabled (Solo, CI and other test environments; no public network produces TSS signed blocks yet). Reset them together with their Consensus Nodes.
@@ -272,7 +272,7 @@ This only concerns environments that run with TSS enabled (Solo, CI and other te
    ```bash
    task shutdown-bn
    ```
-2. Delete `tss-bootstrap-roster.json` from the application state volume with a short-lived pod that mounts it, the same pattern `task reset-file-store-offline` uses. Replace the claim name with your deployment's application state PVC (`kubectl get pvc -n "$NAMESPACE"`):
+2. Delete `tss-bootstrap-roster.json` and `tss-history.json` from the application state volume with a short-lived pod that mounts it, the same pattern `task reset-file-store-offline` uses. Replace the claim name with your deployment's application state PVC (`kubectl get pvc -n "$NAMESPACE"`):
 
    ```bash
    kubectl run bn-tss-reset -n "$NAMESPACE" --image=busybox --restart=Never --rm -i \
@@ -283,16 +283,19 @@ This only concerns environments that run with TSS enabled (Solo, CI and other te
          ],
          "containers": [{
            "name":"bn-tss-reset","image":"busybox",
-           "command":["rm","-f","/appstate/tss-bootstrap-roster.json"],
+           "command":["rm","-f","/appstate/tss-bootstrap-roster.json","/appstate/tss-history.json"],
            "volumeMounts": [{"name":"appstate","mountPath":"/appstate"}]
          }]
        }
      }'
    ```
 
-   Instead of deleting the file, you can replace it with the TSS data of the new network, for example the `tss-bootstrap-roster.json` that the `blocks validate` command of the
-   Block Stream tool writes from a stream that contains the new `LedgerIdPublication`. Without a file, the Block Node takes the TSS data from block 0 of the new stream, which it
-   only does while it holds no TSS data.
+   Instead of deleting `tss-bootstrap-roster.json`, you can replace it with the TSS data of the new network, for example the `tss-bootstrap-roster.json` that the `blocks validate`
+   command of the Block Stream tool writes from a stream that contains the new `LedgerIdPublication`. Without a file, the Block Node takes the TSS data from block 0 of the new
+   stream, which it only does while it holds no TSS data.
+
+   The Block Node only trusts `tss-history.json` together with `tss-bootstrap-roster.json`: it ignores the history when the bootstrap file is missing, and drops the entries of a
+   ledger other than the bootstrap file's. So a leftover history file cannot bring the old ledger ID back, but delete it as above to keep the volume clean.
 
 3. Upgrade to the new version and bring the Block Node back:
 
