@@ -24,13 +24,13 @@ Explicitly out of scope:
 ## 2. Architectural overview
 
 ```
-┌──────────────────────────┐    handleVerification    ┌────────────────────────┐
+┌──────────────────────────┐   handleVerifiedBlock    ┌────────────────────────┐
 │ stream-verifier plugin   │ ───────────────────────▶ │ StateManagementPlugin  │
 └──────────────────────────┘                          │                        │
                                                       │  ┌──────────────────┐  │
                                                       │  │ inline apply     │  │
                                                       │  │ (on the          │  │
-                                                      │  │ notification     │  │
+                                                      │  │ verified block   │  │
                                                       │  │ thread)          │  │
                                                       │  └────────┬─────────┘  │
                                                       │           │            │
@@ -64,7 +64,7 @@ block-node/state-management-hashgraph/
 ├── build.gradle.kts                     # org.hiero.gradle.module.library
 ├── src/main/java/
 │   └── org/hiero/block/node/state/management/
-│       ├── StateManagementPlugin.java    # BlockNodePlugin + BlockNotificationHandler + StateService gRPC + lifecycle/snapshot
+│       ├── StateManagementPlugin.java    # BlockNodePlugin + VerifiedBlockHandler + StateService gRPC + lifecycle/snapshot
 │       ├── StateManagementConfig.java    # @ConfigData("state.management")
 │       ├── StateChangeApplier.java       # parses StateChanges, calls BinaryState.update*
 │       ├── StateSource.java              # read-target selector (IMMUTABLE / MUTABLE / HISTORICAL)
@@ -248,8 +248,8 @@ service StateService {
    `lastAppliedRound` is left unknown (`-1`) after a restore — it is not persisted (see
    §5.1) and is repopulated by the first applied block's `RoundHeader`.
 
-3. Register self as `BlockNotificationHandler` via
-   `context.blockMessaging().registerBlockNotificationHandler(this, true, "StateManagementPlugin")`.
+3. Register self as `VerifiedBlockHandler` via
+   `context.blockMessaging().registerVerifiedBlockHandler(this, true, "StateManagementPlugin")`.
    `cpuIntensive=true` because state apply is CPU-bound parsing work.
 
 4. Start the periodic snapshot executor
@@ -259,20 +259,21 @@ service StateService {
    of its own and the only one that reads history. Live blocks that are next in line are applied
    inline on the messaging thread, which never reads history.
 
-### 6.3 `handleVerification(VerificationNotification)`
+### 6.3 `handleVerifiedBlock(VerifiedBlockEvent)`
 
-The plugin holds no block data between notifications. Each notification takes the `applyLock`
+The plugin receives only blocks that passed verification, each with the whole block; failures
+never reach it. It holds no block data between verified blocks. Each one takes the `applyLock`
 (fair, so the catch-up thread cannot starve it) and is handled by comparing its number with the
 next expected block (`max(lastAppliedBlock, attested.blockNumber()) + 1`; before the first apply,
 the oldest block history has):
 
-- Not `success`, no block payload, or apply halted: drop.
+- Apply halted: drop.
 - At or below the last applied block (a resend or backfill-sourced verification): drop.
 - Equal to the next expected block: apply inline via `applyBlockStateChanges`.
 - Ahead of it: do not store it and do not read history here. Drop it and request a catch-up on
   the catch-up thread (a no-op if one is already queued or running), which fetches the missing
   blocks from `historicalBlockProvider` one at a time (§6.4). The messaging thread that also
-  carries block progression is never blocked on history. The next notification repeats the
+  carries block progression is never blocked on history. The next verified block repeats the
   request if history could not yet supply the gap.
 
 After a successful apply, readiness is latched if the plugin reached the latest block history
@@ -280,13 +281,13 @@ has on hand. If history still holds blocks past the one just applied (for exampl
 a hole that had stalled catch-up), a catch-up is requested so the rest apply on the catch-up thread. The apply and hash of a next-in-line block run on the messaging thread, so their
 cost on a full-size state matters (unmeasured, #4031). A gap does not: catch-up applies blocks
 on its own thread, taking the `applyLock` per block, so a live block waits for at most one
-block's apply. A block that arrives before it is persisted is applied from the notification
-itself, not from storage.
+block's apply. A block that arrives before it is persisted is applied from the verified block
+event itself, not from storage.
 
 ### 6.4 `catchUpFromHistoricalBlocks()` (on the catch-up thread, at `start()` and on demand)
 
 Closes the gap between `attested.blockNumber()` and the latest verified block the
-Block-Node has on hand without waiting for verification notifications.
+Block-Node has on hand without waiting for verified blocks.
 
 1. Read `context.applicationStateFacility().availableBlockSet()`. If the facility is null or the
    set is empty → the sweep reports it reached the tip (nothing to catch up to).
@@ -324,14 +325,14 @@ the missing blocks in order from history.
 tip (live blocks) and the gap tip (backfill filling the lowest hole upward). Persisted ranges
 therefore only grow at their upper end, with no hole below a newly persisted block inside the
 same range. So the next expected block becomes available in history in increasing order, and a
-sweep that reads contiguously from it and stops at the first absent block loses nothing. Blocks
-dropped from a notification are still persisted, so a drop is never a loss.
+sweep that reads contiguously from it and stops at the first absent block loses nothing. Verified
+blocks the plugin drops are still persisted, so a drop is never a loss.
 
 |                          Situation                           |                                                                                                                                               What the plugin does                                                                                                                                                |
 |--------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Restored from a snapshot at block S, network at T            | The first live block is ahead of S+1: dropped, and a catch-up replays S+1 onward from history. Ready once it reaches history's latest block. This is the expected adoption path.                                                                                                                                  |
 | Node was down; history has a hole (`[..a]` and `[b..]`)      | Catch-up applies up to `a` and stops at `a+1`: not ready, not halted, one WARNING per stall position. Backfill persists `a+1` upward; each backfilled block is notified, applies inline and requests a catch-up for whatever is persisted above it. When the hole closes, the range `[b..]` applies from history. |
-| Block N+1 is verified before block N                         | N+1 is dropped from the notification. Persistence stores it anyway. When N arrives it applies inline, finds N+1 on disk and a catch-up applies it.                                                                                                                                                                |
+| Block N+1 is verified before block N                         | N+1 is dropped on arrival. Persistence stores it anyway. When N arrives it applies inline, finds N+1 on disk and a catch-up applies it.                                                                                                                                                                           |
 | Block N fails verification, N+1 verifies                     | N+1 is dropped and catch-up stops at N. Nothing advances past N and nothing halts. The plugin recovers when N is verified and persisted by a resend or backfill.                                                                                                                                                  |
 | Duplicate or older block (resend, backfill of applied range) | Dropped as stale without reading history.                                                                                                                                                                                                                                                                         |
 | History read fails or lacks a block                          | The sweep stops short and the plugin stays not ready. The next block ahead of the gap, or the next hole-filling block, requests another catch-up.                                                                                                                                                                 |
@@ -340,17 +341,17 @@ A catch-up is requested at three points: `start()`, a block ahead of the next ex
 an inline apply after which history still holds blocks the plugin has not applied. The last one
 is what makes a single hole-filling block enough: it applies on the messaging thread like any
 next-in-line block, and the rest of the persisted range follows on the catch-up thread without
-waiting for another notification. The block's source (publisher, backfill or other) does not
+waiting for another verified block. The block's source (publisher, backfill or other) does not
 matter, only its number.
 
 Covered by `StateManagementCatchUpTest`: gap filled on the catch-up thread, unfillable gap
-retried by a later notification, hole filled by a block followed by catch-up of later history,
+retried by a later verified block, hole filled by a block followed by catch-up of later history,
 block verified before its predecessor, a hole filled incrementally below an already persisted
 range, stale blocks dropped without reads, and a sweep that stops at a hole without reading past it.
 
 ### 6.5 Applying a block (inline, event-driven)
 
-A block is applied the moment its notification arrives. Every apply path
+A block is applied the moment it arrives as a verified block. Every apply path
 (live inline, gap fill, catch-up) runs `applyBlockStateChanges` under the `applyLock`, so only
 one thread mutates state at a time. A halt is terminal: the failed block is not retried.
 
@@ -588,20 +589,20 @@ alongside those features.
 
 ## 10. Failure modes
 
-|                                                                                                        Failure                                                                                                         |                                                                                                                                    Behaviour                                                                                                                                    |
-|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| No snapshot directories under `recentPath` at startup                                                                                                                                                                  | Genesis, cleanly — there's no operator intent to honor, so this is the normal first-boot path, not a failure.                                                                                                                                                                   |
-| Snapshot root cannot be listed, or the highest-numbered snapshot directory is unreadable, fails to load, or fails its self-consistency check (loaded `BlockStreamInfo.block_number` disagrees with the directory name) | Halt (`applyHalted=true`), log at ERROR. Starting from genesis instead would silently discard the operator's recorded intent and surface only later as a confusing hash mismatch on an unrelated block. Plugin still starts; never becomes `ready`.                             |
-| `startOfBlockStateRootHash` mismatch                                                                                                                                                                                   | Increment `hashMismatchTotal`, set `applyHalted=true`, log at ERROR. Apply loop short-circuits thereafter; further blocks ignored until restart.                                                                                                                                |
-| Footer hash digest length differs from this build's (e.g. a SHA-256 footer against a SHA-384 `VirtualMap` hash)                                                                                                        | Same halt as any other `startOfBlockStateRootHash` mismatch, but logged distinctly as a digest-length mismatch rather than genuine divergence (#3813). Does not self-resolve: needs a CN release or state-library pin that matches the source chain's digest. See §6.5.         |
-| First block after a fresh (no-snapshot) start is N > 0, not 0                                                                                                                                                          | Halt with a distinct "No seed state for block N" ERROR log; `hashMismatchTotal` is not incremented. Provide a snapshot (§6.5).                                                                                                                                                  |
-| Malformed `state_changes` item                                                                                                                                                                                         | Applier returns `MALFORMED_STATE_CHANGES`; plugin halts and refuses to advance past that block.                                                                                                                                                                                 |
-| Partial update with no prior value (`PARTIAL_WITHOUT_BASELINE`)                                                                                                                                                        | Applier returns `PARTIAL_WITHOUT_BASELINE`; plugin halts, since state and stream have diverged. Recovery is a restart from a snapshot at or before the missing value.                                                                                                           |
-| Legacy field-2 token-association encoding on a `stateId == 9` change                                                                                                                                                   | Halt with a distinct "unsupported legacy token-association encoding" error, not a generic hash mismatch — this plugin does not remap field 2 the way consensus-node's reference applier does. See §7.                                                                           |
-| Verification gap                                                                                                                                                                                                       | A block ahead of the next expected one is dropped, not stored, and requests a catch-up on the catch-up thread, which fetches the missing blocks from `historicalBlockProvider` one at a time. If history lacks one, catch-up stops and the next notification requests it again. |
-| Historical block missing locally                                                                                                                                                                                       | Catch-up skips it; the same block can arrive via notification later.                                                                                                                                                                                                            |
-| Snapshot write fails (I/O)                                                                                                                                                                                             | Log at WARNING; recent dir not deleted; next snapshot cycle retries.                                                                                                                                                                                                            |
-| Missing-queue query                                                                                                                                                                                                    | gRPC handler defensively maps NPE from `getQueueState`/`getQueueAsList`/`peekQueue` to `NOT_FOUND`.                                                                                                                                                                             |
+|                                                                                                        Failure                                                                                                         |                                                                                                                                Behaviour                                                                                                                                 |
+|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| No snapshot directories under `recentPath` at startup                                                                                                                                                                  | Genesis, cleanly - there's no operator intent to honor, so this is the normal first-boot path, not a failure.                                                                                                                                                            |
+| Snapshot root cannot be listed, or the highest-numbered snapshot directory is unreadable, fails to load, or fails its self-consistency check (loaded `BlockStreamInfo.block_number` disagrees with the directory name) | Halt (`applyHalted=true`), log at ERROR. Starting from genesis instead would silently discard the operator's recorded intent and surface only later as a confusing hash mismatch on an unrelated block. Plugin still starts; never becomes `ready`.                      |
+| `startOfBlockStateRootHash` mismatch                                                                                                                                                                                   | Increment `hashMismatchTotal`, set `applyHalted=true`, log at ERROR. Apply loop short-circuits thereafter; further blocks ignored until restart.                                                                                                                         |
+| Footer hash digest length differs from this build's (e.g. a SHA-256 footer against a SHA-384 `VirtualMap` hash)                                                                                                        | Same halt as any other `startOfBlockStateRootHash` mismatch, but logged distinctly as a digest-length mismatch rather than genuine divergence (#3813). Does not self-resolve: needs a CN release or state-library pin that matches the source chain's digest. See §6.5.  |
+| First block after a fresh (no-snapshot) start is N > 0, not 0                                                                                                                                                          | Halt with a distinct "No seed state for block N" ERROR log; `hashMismatchTotal` is not incremented. Provide a snapshot (§6.5).                                                                                                                                           |
+| Malformed `state_changes` item                                                                                                                                                                                         | Applier returns `MALFORMED_STATE_CHANGES`; plugin halts and refuses to advance past that block.                                                                                                                                                                          |
+| Partial update with no prior value (`PARTIAL_WITHOUT_BASELINE`)                                                                                                                                                        | Applier returns `PARTIAL_WITHOUT_BASELINE`; plugin halts, since state and stream have diverged. Recovery is a restart from a snapshot at or before the missing value.                                                                                                    |
+| Legacy field-2 token-association encoding on a `stateId == 9` change                                                                                                                                                   | Halt with a distinct "unsupported legacy token-association encoding" error, not a generic hash mismatch - this plugin does not remap field 2 the way consensus-node's reference applier does. See §7.                                                                    |
+| Verification gap                                                                                                                                                                                                       | A block ahead of the next expected one is dropped, not stored, and requests a catch-up on the catch-up thread, which fetches the missing blocks from `historicalBlockProvider` one at a time. If history lacks one, catch-up stops and the next block requests it again. |
+| Historical block missing locally                                                                                                                                                                                       | Catch-up skips it; the same block can arrive as a verified block later.                                                                                                                                                                                                  |
+| Snapshot write fails (I/O)                                                                                                                                                                                             | Log at WARNING; recent dir not deleted; next snapshot cycle retries.                                                                                                                                                                                                     |
+| Missing-queue query                                                                                                                                                                                                    | gRPC handler defensively maps NPE from `getQueueState`/`getQueueAsList`/`peekQueue` to `NOT_FOUND`.                                                                                                                                                                      |
 
 **Recovery from a halt** is restart-from-snapshot, but *which* restart recovers depends on
 whether the cause is transient or deterministic. A snapshot-hash-mismatch or missing-snapshot
@@ -661,7 +662,7 @@ and `getKV` / `getQueue` structured responses.
 
 ## 12. Design decisions
 
-**Apply is inline and unbuffered.** `handleVerification` applies the next expected block on the
+**Apply is inline and unbuffered.** `handleVerifiedBlock` applies the next expected block on the
 delivering thread, and drops anything it cannot apply. A block ahead of the next expected one
 triggers a catch-up on the plugin's catch-up thread, so the messaging thread, which also carries
 block progression, never waits on history. Verification only emits successful blocks in order,

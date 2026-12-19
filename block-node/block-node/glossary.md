@@ -19,7 +19,7 @@ For general Hiero and Hedera network terminology (accounts, consensus, tokens, a
 A constant-size BLS threshold signature produced by the hinTS Threshold Signature Scheme
 (TSS). Requires partial signatures from nodes holding more than half the network's consensus
 weight (staked HBAR). Replaces the per-node RSA multi-signatures used in the legacy record
-stream. Defined in [HIP-1200](https://hips.hedera.com/hip/hip-1200).
+stream. Defined in [HIP-1200](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1200.md).
 See also: [TSS (hinTS)](#tss-hints), [WRAPS](#wraps).
 
 ### Archive Server
@@ -70,7 +70,7 @@ See also: [Block Proof](#block-proof), [Block Item](#block-item).
 The first [Block Item](#block-item) in every block. Contains the HAPI protocol version,
 software version, [block number](#block-number), previous block hash, and the consensus
 timestamp of the first transaction in the block. Defined in
-[HIP-1056](https://hips.hedera.com/hip/hip-1056).
+[HIP-1056](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1056.md).
 
 ### Block Item
 
@@ -79,7 +79,7 @@ timestamp of the first transaction in the block. Defined in
 An individual unit within a block stream. Block Items include `BlockHeader`,
 `EventHeader`, `RoundHeader`, `EventTransaction`, `TransactionResult`,
 `TransactionOutput`, `StateChanges`, `TraceData`, `BlockFooter`, and `BlockProof`.
-Defined in [HIP-1056](https://hips.hedera.com/hip/hip-1056).
+Defined in [HIP-1056](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1056.md).
 
 ### Block Node
 
@@ -89,7 +89,7 @@ A software system that ingests, verifies, stores, and serves block streams for a
 network. Block Nodes receive block streams from Consensus Nodes (Tier 1) or other Block
 Nodes (Tier 2), verify each block's integrity, store valid blocks, and serve blocks to
 subscribers such as Mirror Nodes. Defined in
-[HIP-1081](https://hips.hedera.com/hip/hip-1081).
+[HIP-1081](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1081.md).
 See also: [Tier 1 Block Node](#tier-1-block-node), [Tier 2 Block Node](#tier-2-block-node).
 
 ### Block Node Type
@@ -118,7 +118,7 @@ network. Block numbers start at 0 (genesis) and increment by 1 per block. Used i
 A cryptographic proof attached to each block that allows any consumer to independently
 verify the block's authenticity. A block may contain multiple `BlockProof` items; they
 always appear after the [Block Footer](#block-footer). Defined in
-[HIP-1056](https://hips.hedera.com/hip/hip-1056).
+[HIP-1056](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1056.md).
 
 ### Block Stream
 
@@ -129,7 +129,7 @@ by Block Nodes. Each block consists of a stream of `BlockItem` messages containi
 transactions, state changes, events, EVM trace data, and cryptographic proofs. Delivered
 over gRPC in Protocol Buffer format. Replaces the legacy
 [Record Stream](#record-stream). Defined in
-[HIP-1056](https://hips.hedera.com/hip/hip-1056).
+[HIP-1056](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1056.md).
 
 ---
 
@@ -159,7 +159,7 @@ to a recovering Block Node.
 The point in the network's release timeline at which Consensus Nodes stop producing
 [Record Streams](#record-stream) and start producing [Block Streams](#block-stream).
 Activates at Consensus Node release 0.77.0. Defined in
-[HIP-1193](https://hips.hedera.com/hip/hip-1193).
+[HIP-1193](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1193.md).
 See also: [WRB (Wrapped Record Block)](#wrb-wrapped-record-block), [Jumpstart Data](#jumpstart-data).
 
 ### Cutover Release
@@ -216,11 +216,11 @@ and automatically switch their data source from cloud storage to block-stream su
 
 A formal specification document that proposes changes to the Hiero protocol, network
 behaviour, or ecosystem standards. HIPs are the authoritative source for features such as
-Block Streams ([HIP-1056](https://hips.hedera.com/hip/hip-1056)), Block Nodes
-([HIP-1081](https://hips.hedera.com/hip/hip-1081)), on-chain registration
-([HIP-1137](https://hips.hedera.com/hip/hip-1137)), TSS signatures
-([HIP-1200](https://hips.hedera.com/hip/hip-1200)), and the record-to-block-stream cutover
-([HIP-1193](https://hips.hedera.com/hip/hip-1193)). Browse all HIPs at
+Block Streams ([HIP-1056](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1056.md)), Block Nodes
+([HIP-1081](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1081.md)), on-chain registration
+([HIP-1137](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1137.md)), TSS signatures
+([HIP-1200](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1200.md)), and the record-to-block-stream cutover
+([HIP-1193](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1193.md)). Browse all HIPs at
 [hips.hedera.com](https://hips.hedera.com).
 
 ### Hiero Local Node
@@ -259,7 +259,7 @@ The identity of a network's chain of trust, published by the network in block 0
 [Aggregated Signatures](#aggregated-signatures) on block streams; the TSS library checks
 [WRAPS](#wraps) and the signature against it. Block Nodes treat it as opaque bytes.
 Network-specific: each Hiero network has its own Ledger ID.
-Defined in [HIP-1200](https://hips.hedera.com/hip/hip-1200).
+Defined in [HIP-1200](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1200.md).
 
 ### Light Node
 
@@ -314,7 +314,7 @@ The process by which a Block Node operator registers their node's service endpoi
 network, making the node discoverable to Consensus Nodes and other participants. Registration
 creates an on-chain record of the node's publish, subscribe, and status endpoints via the
 `RegisteredNodeCreateTransaction` HAPI transaction. An `admin_key` is required: it must sign the
-registration transaction and every subsequent update or deletion. Defined in [HIP-1137](https://hips.hedera.com/hip/hip-1137).
+registration transaction and every subsequent update or deletion. Defined in [HIP-1137](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1137.md).
 See [On-Chain Registration](./block-node-on-chain-registration.md).
 
 ---
@@ -471,10 +471,11 @@ See [Preparing for WRB Cutover](./operations/preparing-your-block-node-for-wrb-c
 A gRPC endpoint (`BlockNodeService.serverStatus`) that returns metadata about a Block
 Node's current state: `first_available_block`, `last_available_block`, and
 `only_latest_state`. These three fields are the only fields on `ServerStatusResponse`.
-The extended `ServerStatusDetailResponse` provides extended detail, including
-`version_information`, `node_address_book`, `available_ranges`, `stored_ranges`, `tss_data`,
-and `ranged_address_book_history`. Note: the extended response does not carry the fields
-returned in the base response.
+The extended `ServerStatusDetailResponse` (`BlockNodeService.serverStatusDetail`) provides extended detail:
+`version_information`, `available_ranges` and `stored_ranges`. It also carries `tss_data`,
+`node_address_book` and `ranged_address_book_history`, which are deprecated and not provided as of release 0.49.
+Use `BlockNodeService.getAddressBook` and `BlockNodeService.getTssData` for that data. Note: the extended response
+does not carry the fields returned in the base response.
 
 ### Simulator
 
@@ -504,7 +505,7 @@ A [Block Item](#block-item) type that carries explicit CRUD operations applied t
 network's named states (maps, queues, singletons) as part of a block. Block Nodes apply
 `StateChanges` to maintain their local copy of network state. For batch transactions,
 `StateChanges` appear at the batch boundary rather than per individual transaction.
-Defined in [HIP-1056](https://hips.hedera.com/hip/hip-1056).
+Defined in [HIP-1056](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1056.md).
 
 ### State Snapshot *(planned)*
 
@@ -552,7 +553,7 @@ application-specific services.
 Threshold Signature Scheme — specifically the hinTS construction used by Hiero. Produces
 a constant-size, constant-time BLS aggregate signature from partial signatures by nodes
 holding more than half the network's consensus weight. Replaces per-node RSA signatures.
-Defined in [HIP-1200](https://hips.hedera.com/hip/hip-1200).
+Defined in [HIP-1200](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1200.md).
 See also: [Aggregated Signatures](#aggregated-signatures), [WRAPS](#wraps).
 
 ### TSS Bootstrap Roster
@@ -569,8 +570,8 @@ Two options:
 - **Peer-query:** `roster.bootstrap.tss.blockNodeSourcesPath` — a JSON file listing peer Block
   Nodes to query for TSS bootstrap data at startup.
 
-Successful loading is confirmed by a non-empty `tss_data` field in the `serverStatusDetail`
-response.
+Successful loading is confirmed by a non-empty `tss_data` field in the `getTssData` response
+(or, on a node that does not have that call, in the `serverStatusDetail` response).
 See also: [RSA Bootstrap Roster](#rsa-bootstrap-roster), [TSS (hinTS)](#tss-hints).
 See [Preparing for WRB Cutover](./operations/preparing-your-block-node-for-wrb-cutover.md).
 
@@ -633,4 +634,4 @@ the active [Roster](#roster--tss-roster) is a valid descendant of the genesis ro
 ensuring [Aggregated Signatures](#aggregated-signatures) remain verifiable as the roster
 evolves. The TSS library checks WRAPS whenever it verifies a TSS block signature and embeds
 what it checks WRAPS against, so nothing is configured per network.
-Defined in [HIP-1200](https://hips.hedera.com/hip/hip-1200).
+Defined in [HIP-1200](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1200.md).

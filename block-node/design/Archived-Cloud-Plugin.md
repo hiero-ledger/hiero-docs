@@ -50,8 +50,8 @@ TBD.
 
 ## Design
 
-1. The `ArchiveCloudPlugin.handleVerificationNotification()` receives a full
-   block recently verified.
+1. The `ArchiveCloudPlugin.handleVerifiedBlock()` receives a full block
+   recently verified, as a `VerifiedBlockEvent` on the verified block ring.
 2. If a `BlockArchiveTask` does not exist, create one and start it.
    1. If the current _notified_ block is not the first block in a group,
       then the `BlockArchiveTask` must be marked as "temporary". This

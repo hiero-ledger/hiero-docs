@@ -48,8 +48,8 @@ details or deployment guides.
 
 Block stream infrastructure is driven by two
 [Hiero Improvement Proposals](./glossary.md#hip-hiero-improvement-proposal):
-[HIP-1056](https://hips.hedera.com/hip/hip-1056) standardized the block stream format, and
-[HIP-1081](https://hips.hedera.com/hip/hip-1081) defined Block Nodes as the dedicated
+[HIP-1056](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1056.md) standardized the block stream format, and
+[HIP-1081](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1081.md) defined Block Nodes as the dedicated
 infrastructure for receiving it.
 
 Before block streams, Consensus Nodes wrote batched record files to a shared cloud storage

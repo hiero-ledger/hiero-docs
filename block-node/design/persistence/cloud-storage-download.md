@@ -99,10 +99,10 @@ is hard to stage, it stubs `S3Client` with Mockito, which can mock final classes
 A new value of the `BlockSource` enum, carried on every notification about a block that came
 from the bucket. See [Block source](#block-source).
 
-### `BackfilledBlockNotification`
+### `UnverifiedBlockEvent`
 
-Gains a `source` field. The existing two-argument constructor defaults it to `BACKFILL`, so the
-backfill plugin is not changed.
+Carries a `source` field. As an example, backfill plugin sends `BACKFILL` and this plugin sends
+`CLOUD_STORAGE`.
 
 ## Design
 
@@ -217,7 +217,7 @@ not wasted on them. Proof and chain verification stay in the verification plugin
 For each downloaded block, in order, the plugin sends
 
 ```java
-new BackfilledBlockNotification(blockNumber, block, BlockSource.CLOUD_STORAGE)
+new UnverifiedBlockEvent(blockNumber, block, BlockSource.CLOUD_STORAGE)
 ```
 
 and waits for a successful `PersistedNotification` for that block number before moving on, the
@@ -258,19 +258,20 @@ the next: each block it pulls moves the acknowledgement forward by one.
 
 ### Block source
 
-Bucket blocks reuse the backfill notification, so the plugin needs no new ingest path, but they
-carry a new `BlockSource.CLOUD_STORAGE` instead of `BACKFILL`:
+Bucket blocks reuse the unverified block event that backfill sends, so the plugin needs no
+new ingest path, but they carry a new `BlockSource.CLOUD_STORAGE` instead of `BACKFILL`:
 
-* `VerificationServicePlugin.handleBackfilled` takes the source from the notification instead
+* `VerificationServicePlugin.handleUnverifiedBlock` takes the source from the event instead
   of hard-coding `BACKFILL`, and accepts only `BACKFILL` and `CLOUD_STORAGE`.
 * `BlockSessionHandler` treats `CLOUD_STORAGE` like `BACKFILL` and passes the source through to
-  the verification and persisted notifications.
+  the verified block or the verification failure notification, and on to the persisted
+  notification.
 
-`BACKFILL` cannot be reused. The backfill plugin reacts to every `BACKFILL` persisted and
-verification notification: it counts each one as a backfilled block, and on failure it queues
-the block to fetch again from peers. Tagged as `BACKFILL`, every bucket pull would be reported
-as a backfill, hiding the very publisher failure the plugin exists to reveal, and every bad CN
-copy would send backfill chasing peers for it.
+`BACKFILL` cannot be reused. The backfill plugin reacts to every `BACKFILL` persisted
+notification and verification failure: it counts each persisted block as a backfilled block, and
+on a failure it queues the block to fetch again from peers. Tagged as `BACKFILL`, every bucket
+pull would be reported as a backfill, hiding the very publisher failure the plugin exists to
+reveal, and every bad CN copy would send backfill chasing peers for it.
 
 With the new value no other plugin changes:
 
@@ -351,7 +352,7 @@ flowchart TD
     G -- bad copy --> G2{Another node left?}
     G2 -- yes --> G
     G2 -- no --> X["Count not present or<br/>download failure, end pull"]
-    G -- good copy --> S["Send BackfilledBlockNotification<br/>source CLOUD_STORAGE"]
+    G -- good copy --> S["Send UnverifiedBlockEvent<br/>source CLOUD_STORAGE"]
     S --> W{"Persisted?"}
     W -- timeout --> T["Count persist timeout,<br/>end pull"]
     W -- "verification failed" --> R{"Retried once<br/>already?"}
@@ -378,9 +379,9 @@ sequenceDiagram
     loop each block in [last + 1, target], in order
         CSDP->>Bucket: download(prefix/node/block/N)
         Bucket-->>CSDP: zstd block file
-        CSDP->>MF: BackfilledBlockNotification(CLOUD_STORAGE)
-        MF->>Ver: handleBackfilled
-        Ver->>MF: VerificationNotification(CLOUD_STORAGE)
+        CSDP->>MF: UnverifiedBlockEvent(CLOUD_STORAGE)
+        MF->>Ver: handleUnverifiedBlock
+        Ver->>MF: VerifiedBlockEvent(CLOUD_STORAGE)
         MF->>Store: persist
         Store->>MF: PersistedNotification(CLOUD_STORAGE)
         MF->>CSDP: persisted, next block
@@ -484,9 +485,9 @@ so that distance is unknown.
 | bucky client cannot be built              | WARNING; no poll scheduled; the plugin stays idle and the node starts.                                           |
 | 404 for a block in one node folder        | Not an error; try the next node folder.                                                                          |
 | Bad zstd, parse error, wrong block number | DEBUG; `copies_rejected` incremented; try the next node folder.                                                  |
-| No node folder has a usable copy          | Block counted as `not_present` or `download_failed`; pull ends; next poll starts again.                          |
+| No node folder has a usable copy          | Block counted as `not_present`, or as `download_failed` with a WARNING; pull ends; next poll starts again.       |
 | Request timeout or S3 error               | `request_failures` incremented and logged; pull ends; next poll starts again. Never propagated to other plugins. |
-| Verification fails for a pulled block     | `copies_rejected` incremented; retried once from another node folder; then `verification_failed`, pull ends.     |
+| Verification fails for a pulled block     | `copies_rejected` incremented; retried once from another folder; then `verification_failed`, WARNING, pull ends. |
 | No persisted notification in time         | Block counted as `persist_timeout` and logged; pull ends; next poll starts again from the last stored block.     |
 | `RuntimeException` in the poll task       | Caught and logged at WARNING so the scheduled task keeps running.                                                |
 
@@ -541,9 +542,9 @@ idle WARNING).
     `cloud_download_copy_latency_ns`. `cloud_download_probe_block_latency_ms` is set from the
     probe block's consensus timestamp when its persisted notification arrives, and stays
     unchanged by a pull that ends before that.
-17. **Verification source:** a `CLOUD_STORAGE` backfilled notification yields verification and
-    persisted notifications carrying `CLOUD_STORAGE`; the backfill plugin ignores them; the
-    publisher acknowledges them.
+17. **Verification source:** a `CLOUD_STORAGE` unverified block event yields a verified
+    block and a persisted notification carrying `CLOUD_STORAGE`, or a verification failure
+    carrying it; the backfill plugin ignores them; the publisher acknowledges them.
 
 ### Integration (RustFS)
 

@@ -3,7 +3,7 @@
 ## Purpose
 
 Cryptographically confirms that blocks were signed by a threshold of network stake using TSS
-([HIP-1200](https://hips.hedera.com/hip/hip-1200)).
+([HIP-1200](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1200.md)).
 For the broader block verification design, see
 [`docs/design/block-verification.md`](block-verification.md).
 
@@ -164,7 +164,7 @@ reported as `UNKNOWN_ERROR`, not as a bad block proof.
    `/opt/hiero/block-node/application-state/tss-bootstrap-roster.json`, `TssData` as JSON) at
    start and rewrites it whenever the data changes.
 3. **Peer Block Nodes.** The `roster-bootstrap-tss` plugin periodically queries the peers listed
-   in `roster.bootstrap.tss.blockNodeSourcesPath` through `serverStatusDetail` and hands each
+   in `roster.bootstrap.tss.blockNodeSourcesPath` through `getTssData` and hands each
    answer to the application state facility.
 
 The application state facility and `VerificationDataProvider` both install data only when it is

@@ -159,7 +159,7 @@ bytes, object key, storage class, source, attempt count, and timing. Bounded by
 blocks may be buffered at once), so a prolonged S3 outage cannot grow the buffer without bound.
 
 `stage` and `recordFailure` mutate the map via `ConcurrentHashMap#compute` so that concurrent
-calls for the *same* block number (a duplicate `VerificationNotification` is possible upstream)
+calls for the *same* block number (a duplicate `VerifiedBlockEvent` is possible upstream)
 are serialized; different block numbers may still be manipulated fully concurrently.
 `computeIfAbsent` is not used, and `unstage` is a plain `remove`.
 
@@ -197,13 +197,13 @@ fields carry `@Min(1)` for framework-level range validation.
 
 ### `ExpandedCloudStoragePlugin`
 
-Implements `BlockNodePlugin` and `BlockNotificationHandler`. Listens for
-`VerificationNotification`, builds the S3 object key, and submits one `SingleBlockStoreTask`
-per verified block to a `CompletionService` backed by a virtual-thread executor.
+Implements `BlockNodePlugin` and `VerifiedBlockHandler`. Receives each `VerifiedBlockEvent`,
+builds the S3 object key, and submits one `SingleBlockStoreTask` per verified block to a
+`CompletionService` backed by a virtual-thread executor.
 
-The notification handler is always registered during `init()`. If `start()` fails to create
+The verified block handler is always registered during `init()`. If `start()` fails to create
 the S3 client (blank endpoint URL, bad credentials, unreachable endpoint), `s3Client` remains
-`null` and all `handleVerification` calls are no-ops for the duration of the process
+`null` and all `handleVerifiedBlock` calls are no-ops for the duration of the process
 (`completionService` is always created regardless).
 
 `start()` creates a dedicated single-thread scheduled executor
@@ -218,24 +218,23 @@ buffered here would otherwise never receive any notification at all.
 
 ## Design
 
-### Trigger: `VerificationNotification`
+### Trigger: `VerifiedBlockEvent`
 
-The plugin registers as a `BlockNotificationHandler` and reacts to `VerificationNotification`
-events. Block bytes are taken directly from `notification.block()`, eliminating any dependency
-on the local historical block provider and allowing cloud upload to run in parallel with local
-file storage.
+The plugin registers with `registerVerifiedBlockHandler` and reacts to each `VerifiedBlockEvent`
+on the verified block ring; blocks that failed verification never reach it. Block bytes are taken
+directly from `event.block()`, eliminating any dependency on the local historical block provider
+and allowing cloud upload to run in parallel with local file storage, since each verified block
+handler has its own thread.
 
-### Upload flow (`handleVerification`)
+### Upload flow (`handleVerifiedBlock`)
 
 1. **Guard**: log TRACE and return if `s3Client == null` (plugin inactive — S3 client failed to
    initialise).
-2. **Guard**: `notification.success() == false` → skip (log TRACE).
-3. **Guard**: `notification.blockNumber() < 0` → skip (log INFO).
-4. **Guard**: `notification.block() == null` → skip (log INFO).
-5. Build object key using `buildBlockObjectKey(blockNumber)`.
-6. Submit `SingleBlockStoreTask` to the `CompletionService`.
+2. Build object key using `buildBlockObjectKey(blockNumber)`.
+3. Submit `SingleBlockStoreTask` to the `CompletionService`.
 
-`handleVerification` does not publish results; the [drain tick](#drain-tick) does.
+Every field of a `VerifiedBlockEvent` is mandatory, so no further checks are needed.
+`handleVerifiedBlock` does not publish results; the [drain tick](#drain-tick) does.
 
 Inside `SingleBlockStoreTask.call()`:
 - Record `uploadStartNs = System.nanoTime()`.
@@ -251,7 +250,7 @@ Each run polls `CompletionService` for all upload tasks completed so far, stages
 failure) in ascending block-number order. It then processes any completed retry attempts.
 
 - **No wait for the next block:** a block is reported as persisted at most one tick after its
-  upload completes, even if no further `VerificationNotification` arrives. A backfill chunk or
+  upload completes, even if no further `VerifiedBlockEvent` arrives. A backfill chunk or
   the last block before a pause in the live stream would otherwise never be reported, since
   backfill waits for each chunk to persist before sending the next.
 - **Single drainer:** the scheduler thread is the only thread that drains while the plugin runs,
@@ -263,13 +262,13 @@ failure) in ascending block-number order. It then processes any completed retry 
 
 ### Shutdown drain (`stop`)
 
-`stop()` unregisters from block notifications, shuts down the scheduler and waits up to
+`stop()` unregisters its verified block handler, shuts down the scheduler and waits up to
 `uploadTimeoutSeconds` for a running tick to finish so it doesn't race the final sweep below,
 then shuts down the virtual-thread executor and waits up to `uploadTimeoutSeconds` for in-flight
 uploads to complete:
 
 - `virtualThreadExecutor.shutdown()` — stops accepting new tasks (none expected since
-  notification handling was unregistered above).
+  the verified block handler was unregistered above).
 - `virtualThreadExecutor.awaitTermination(uploadTimeoutSeconds, SECONDS)` — blocks until all
   submitted tasks finish or the timeout elapses.
 - A final non-blocking `drainCompletedTasks()` sweep publishes results for any tasks that
@@ -385,7 +384,7 @@ never logged), so a misconfigured node can be diagnosed by grepping the startup 
 Whether or not `init()` warned, a blank required field also fails at client construction:
 `BuckyS3UploadClient`'s constructor throws `UploadException`, as it does for a genuinely bad
 credential or an unreachable endpoint. The plugin catches this in `start()`, logs a second
-WARNING, and `s3Client` remains `null`; all `handleVerification` calls are no-ops for the
+WARNING, and `s3Client` remains `null`; all `handleVerifiedBlock` calls are no-ops for the
 duration of the process. `completionService` and `metricsHolder` are still created normally.
 
 **Intent**: once per-plugin health checks are supported, a misconfigured plugin should be
@@ -406,9 +405,8 @@ sequenceDiagram
     participant Bucky as BuckyS3UploadClient
     participant Store as S3-Compatible Store
 
-    MF->>ECS: handleVerification(VerificationNotification)
+    MF->>ECS: handleVerifiedBlock(VerifiedBlockEvent)
     ECS->>ECS: check s3Client != null
-    ECS->>ECS: check success() && blockNumber >= 0 && block != null
     ECS->>CS: submit(SingleBlockStoreTask)
     CS->>Task: call()
     Task->>Task: serialize + compress block to ZSTD
@@ -457,7 +455,7 @@ classDiagram
         +init(context, serviceBuilder)
         +start()
         +stop()
-        +handleVerification(notification)
+        +handleVerifiedBlock(event)
         +buildBlockObjectKey(blockNumber) String
         -drainCompletedTasks()
         -drainTick()
@@ -600,7 +598,7 @@ scraped as `blocknode_cloud_expanded_retry_success_total`.
 |-------------------------------------------|---------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `UploadException`                         | `S3UploadClient.uploadFile`                       | Logged at WARNING; upload marked `S3_ERROR`; compressed bytes buffered for retry (`stagedForRetry=true`) if `retryEnabled` and buffer capacity remains, else `PersistedNotification` sent immediately with `succeeded=false`; plugin continues. |
 | `IOException`                             | `S3UploadClient.uploadFile`                       | Same handling as `UploadException`, marked `IO_ERROR`.                                                                                                                                                                                          |
-| `UploadException` (init)                  | `BuckyS3UploadClient` constructor                 | Caught in `start()`; logged at WARNING; `s3Client` remains `null`; plugin is effectively inactive (all subsequent `handleVerification` calls are no-ops).                                                                                       |
+| `UploadException` (init)                  | `BuckyS3UploadClient` constructor                 | Caught in `start()`; logged at WARNING; `s3Client` remains `null`; plugin is effectively inactive (all subsequent `handleVerifiedBlock` calls are no-ops).                                                                                      |
 | Block bytes empty after compression       | `SingleBlockStoreTask.call`                       | Logged at WARNING; upload skipped; `PersistedNotification` sent with `succeeded=false` immediately (`COMPRESSION_ERROR` status; nothing valid to buffer).                                                                                       |
 | `UploadException` / `IOException` (retry) | `S3UploadClient.uploadFile` via `RetryUploadTask` | Logged at DEBUG (expected, not the first-failure signal); `RetryBuffer.recordFailure` pushes out the next retry time or exhausts once `retryMaxAgeSeconds` is exceeded.                                                                         |
 
@@ -618,7 +616,8 @@ crash the node.
    `blocks/0000/0000/0000/1234/567.blk.zstd` (4/4/4/4/3 folder hierarchy).
 2. **Correct content type**: `uploadFile` is called with `"application/octet-stream"`.
 3. **Correct storage class**: `uploadFile` receives the configured `storageClass` value.
-4. **Failed verification skip**: `VerificationNotification` with `success=false` → no upload.
+4. **Failed verification skip**: a `VerificationNotification` sent through messaging never
+   reaches the plugin, so nothing is uploaded.
 5. **`UploadException` isolation**: `UploadException` thrown by `uploadFile` → plugin does
    not rethrow; with `retryEnabled=false`, sends `PersistedNotification` with `succeeded=false`
    immediately.
@@ -626,8 +625,8 @@ crash the node.
 7. **Uploads skipped on blank s3 settings**: if any of `bucketName`, `endpointUrl`, `regionName`,
    `accessKey` or `secretKey` is blank → `init()` logs a WARNING naming that property (never its
    value), the `BuckyS3UploadClient` constructor throws `UploadException` → plugin logs a second
-   WARNING and `handleVerification` is a no-op and uploads are not attempted.
-8. **Integration (S3Mock)**: after `handleVerification` for blocks 100–104, all five objects
+   WARNING and `handleVerifiedBlock` is a no-op and uploads are not attempted.
+8. **Integration (S3Mock)**: after `handleVerifiedBlock` for blocks 100 to 104, all five objects
    appear in the S3Mock bucket with the correct folder-hierarchy keys.
 9. **PersistedNotification on success**: successful upload publishes
    `PersistedNotification(blockNumber, succeeded=true)`.

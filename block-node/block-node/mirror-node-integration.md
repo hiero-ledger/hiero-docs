@@ -86,10 +86,10 @@ The Block Node closes the gRPC stream when (a) a finite requested range is fully
 
 ## Further reading
 
-- [HIP-1056](https://hips.hedera.com/hip/hip-1056) - Block Streams specification.
-- [HIP-1081](https://hips.hedera.com/hip/hip-1081) - Block Node specification.
+- [HIP-1056](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1056.md) - Block Streams specification.
+- [HIP-1081](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1081.md) - Block Node specification.
 - [HIP-1193](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1193.md) - Records-to-block-streams cutover.
-- [HIP-1200](https://hips.hedera.com/hip/hip-1200) - Threshold signature scheme (hinTS) and [WRAPS](./glossary.md#wraps) proofs.
+- [HIP-1200](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1200.md) - Threshold signature scheme (hinTS) and [WRAPS](./glossary.md#wraps) proofs.
 - [`block_stream_subscribe_service.proto`](https://github.com/hiero-ledger/hiero-block-node/blob/main/protobuf-sources/src/main/proto/block-node/api/block_stream_subscribe_service.proto) - `SubscribeStreamRequest`, `SubscribeStreamResponse`, `Code`, `subscribeBlockStream` RPC.
 - [`node_service.proto`](https://github.com/hiero-ledger/hiero-block-node/blob/main/protobuf-sources/src/main/proto/block-node/api/node_service.proto) - `BlockNodeService.serverStatus`.
 - [Mirror Node Configuration Reference](https://github.com/hiero-ledger/hiero-mirror-node/blob/main/docs/configuration.md) - full `hiero.mirror.importer.block.*` property reference.

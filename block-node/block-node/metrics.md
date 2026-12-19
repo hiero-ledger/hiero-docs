@@ -100,14 +100,16 @@ Observes the messaging system that connects the publisher with subscribers and t
 |  Type   |                          Name                           |                              Description                               |
 |---------|---------------------------------------------------------|------------------------------------------------------------------------|
 | Counter | `messaging_block_items_received`                        | Incoming block items seen by the mediator                              |
-| Counter | `messaging_block_verification_notifications`            | Notifications issued after verification                                |
+| Counter | `messaging_block_verification_notifications`            | Notifications issued after a failed verification                       |
 | Counter | `messaging_block_persisted_notifications`               | Notifications issued after persistence                                 |
 | Gauge   | `messaging_no_of_item_listeners`                        | Active item listeners                                                  |
 | Gauge   | `messaging_no_of_notification_listeners`                | Active notification listeners                                          |
 | Gauge   | `messaging_item_queue_percent_used`                     | Percent of item queue utilised                                         |
 | Gauge   | `messaging_notification_queue_percent_used`             | Percent of notification queue utilised                                 |
-| Gauge   | `messaging_unvalidated_block_queue_percent_used`        | Percent of unvalidated block queue utilised                            |
-| Counter | `messaging_block_backfilled_notifications`              | Notifications issued after backfilling blocks                          |
+| Gauge   | `messaging_unverified_block_queue_percent_used`         | Percent of unverified block queue utilised                             |
+| Gauge   | `messaging_verified_block_queue_percent_used`           | Percent of verified block queue utilised                               |
+| Counter | `messaging_unverified_block_events`                     | Unverified blocks sent (backfill, cloud storage)                       |
+| Counter | `messaging_verified_block_events`                       | Verified blocks sent                                                   |
 | Counter | `messaging_newest_block_known_to_network_notifications` | Notifications issued for newest block known to network                 |
 | Counter | `messaging_next_expected_publisher_block_notifications` | Notifications issued after a publisher was told this node is behind it |
 | Counter | `messaging_publisher_status_update_notifications`       | Notifications issued for publisher status updates                      |
@@ -279,7 +281,7 @@ Observes the server status API that provides information about the node.
 ### Throttle
 
 **Plugin:** `server-status [block-node-server-status]`
-Per-client and node-wide throttling of the `serverStatus` and `serverStatusDetail` methods. See [Throttle Configuration](./configuration.md#throttle-configuration).
+Per-client and node-wide throttling of the `serverStatus`, `serverStatusDetail`, `getAddressBook` and `getTssData` methods. See [Throttle Configuration](./configuration.md#throttle-configuration).
 
 |  Type   |               Name                |                                                                                   Description                                                                                    |
 |---------|-----------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -333,20 +335,38 @@ Tracks the count and byte data size regarding single block uploads
 Tracks the blocks recovered from the bucket the Consensus Nodes upload blocks to. See
 [Cloud Storage Download Plugin Configuration](./configuration.md#cloud-storage-download-plugin-configuration).
 
-|  Type   |          Name           |                                  Description                                  |
-|---------|-------------------------|-------------------------------------------------------------------------------|
-| Counter | `cloud_download_blocks` | Blocks of a pull range by outcome, one increment per block, labeled `result`. |
+|  Type   |                  Name                   |                                                  Description                                                   |
+|---------|-----------------------------------------|----------------------------------------------------------------------------------------------------------------|
+| Counter | `cloud_download_blocks`                 | Blocks of a pull range by outcome, one increment per block, labeled `result`.                                  |
+| Counter | `cloud_download_copies_rejected`        | Copies discarded: bad zstd, parse error, wrong block number, or failed verification because of their content.  |
+| Counter | `cloud_download_request_failures`       | Bucket probes and downloads that failed with an error response or a network error, or missed their deadline.   |
+| Counter | `cloud_download_copies_downloaded`      | Block copies read in full, usable or not.                                                                      |
+| Counter | `cloud_download_copy_latency_ns`        | Total time spent reading those copies, in nanoseconds.                                                         |
+| Gauge   | `cloud_download_probe_block_latency_ms` | For the last probe block persisted during a pull: time from its consensus timestamp to its persistence, in ms. |
 
-|     `result`     |                                         The block                                         |
-|------------------|-------------------------------------------------------------------------------------------|
-| `persisted`      | Was persisted from its bucket copy.                                                       |
-| `already_stored` | Was stored by another source (publisher or backfill), before download or during the wait. |
+|       `result`        |                                            The block                                            |
+|-----------------------|-------------------------------------------------------------------------------------------------|
+| `persisted`           | Was persisted from its bucket copy.                                                             |
+| `already_stored`      | Was stored by another source, before download, during the wait or after a failed verification.  |
+| `not_present`         | Had no object in any node folder.                                                               |
+| `download_failed`     | Had objects, but no usable copy.                                                                |
+| `verification_failed` | Failed verification for two copies, or for its only copy, and was not stored by another source. |
+| `persist_timeout`     | Was not persisted within `CLOUD_STORAGE_DOWNLOAD_PERSIST_WAIT_TIMEOUT_MS`.                      |
+
+The last four end the pull. Blocks a pull never reached are not counted. A verification failure that says nothing
+about the copy, such as an evicted verification session or missing verification data, also ends the pull, without a
+count; the next poll tries the block again.
 
 `cloud_download_blocks{result="persisted"}` is the recovery signal: any increase means streaming from
 the Consensus Nodes fell behind and the bucket filled the gap. Each pull also logs one INFO line when
 it starts and one when it ends, with the range, the counts and the duration.
 
-> **Note:** This counter is registered without a `_total` suffix; Prometheus appends `_total` at
+The average read time of a copy is the rate of `cloud_download_copy_latency_ns` divided by the rate
+of `cloud_download_copies_downloaded`. `cloud_download_probe_block_latency_ms` stays unchanged when a
+pull ends before its probe block; an alert on it staying above 30000 shows a pull missed the 30 second
+goal.
+
+> **Note:** The counters are registered without a `_total` suffix; Prometheus appends `_total` at
 > scrape time (for example `cloud_download_blocks_total{result="persisted"}`).
 
 ---
@@ -429,11 +449,11 @@ is a block-count cap, not a disk-size cap (see [Host / Volume](#host--volume-ext
 
 **Messaging**: Alerts for messaging service operations regarding block items and block notification
 
-| Severity |                   Metric                    |                      Alert Condition                      |
-|----------|---------------------------------------------|-----------------------------------------------------------|
-| L        | `messaging_item_queue_percent_used`         | If percentage exceeds 60%, otherwise, configure as needed |
-| L        | `messaging_notification_queue_percent_used` | If percentage exceeds 60%, otherwise, configure as needed |
-| M        | `messaging_handler_failures`                | If value increases, otherwise, configure as needed        |
+| Severity |                   Metric                    |                          Alert Condition                           |
+|----------|---------------------------------------------|--------------------------------------------------------------------|
+| L        | `messaging_item_queue_percent_used`         | If percentage exceeds 60%, otherwise, configure as needed          |
+| L        | `messaging_notification_queue_percent_used` | If percentage exceeds 60%, otherwise, configure as needed          |
+| M        | `messaging_handler_failures`                | If value exceeds 0 in the last 60s, otherwise, configure as needed |
 
 **Verification**: Alerts for the active sessions buffer of the verification plugin
 
@@ -452,12 +472,15 @@ is a block-count cap, not a disk-size cap (see [Host / Volume](#host--volume-ext
 
 **Cloud Expanded**: Alerts for metrics regarding expanded cloud storage (single-block S3 uploads)
 
-> **Note:** The three counters in this alerting table (`cloud_expanded_total_upload_failures`,
-> `cloud_expanded_total_uploads`, `cloud_expanded_total_upload_bytes`) are registered without a
-> `_total` suffix; Prometheus appends `_total` at scrape time, producing the PromQL names shown here.
+> **Note:** The word "total" in these metric names (`cloud_expanded_total_uploads`,
+> `cloud_expanded_total_upload_failures`, `cloud_expanded_total_upload_bytes`) is part of the
+> descriptive name, not the Prometheus counter suffix. In Prometheus, every Block Node metric carries
+> the app-level `blocknode_` prefix (see the top of this page) and Counter metrics also carry a
+> `_total` suffix, producing the PromQL names shown in the table (for example,
+> `cloud_expanded_total_uploads` is queried as `blocknode_cloud_expanded_total_uploads_total`).
 
-| Severity | Alert                         | Metric                                       |                         Condition                          |
-|:---------|:------------------------------|:---------------------------------------------|------------------------------------------------------------|
-| Warning  | Upload failure rate elevated  | `cloud_expanded_total_upload_failures_total` | `rate(cloud_expanded_total_upload_failures_total[5m]) > 0` |
-| Critical | No uploads in expected window | `cloud_expanded_total_uploads_total`         | `increase(cloud_expanded_total_uploads_total[10m]) == 0`   |
-| Warning  | Bytes stalled                 | `cloud_expanded_total_upload_bytes_total`    | `rate(cloud_expanded_total_upload_bytes_total[10m]) == 0`  |
+| Severity | Alert                         | Metric                                                 |                              Condition                               |
+|:---------|:------------------------------|:-------------------------------------------------------|----------------------------------------------------------------------|
+| Warning  | Upload failure rate elevated  | `blocknode_cloud_expanded_total_upload_failures_total` | `rate(blocknode_cloud_expanded_total_upload_failures_total[5m]) > 0` |
+| Critical | No uploads in expected window | `blocknode_cloud_expanded_total_uploads_total`         | `increase(blocknode_cloud_expanded_total_uploads_total[10m]) == 0`   |
+| Warning  | Bytes stalled                 | `blocknode_cloud_expanded_total_upload_bytes_total`    | `rate(blocknode_cloud_expanded_total_upload_bytes_total[10m]) == 0`  |

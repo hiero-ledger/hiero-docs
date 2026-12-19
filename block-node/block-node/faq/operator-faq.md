@@ -64,13 +64,24 @@ different value based on their own retention and capacity policies.
 
 ### What ports does the Block Node use, and which need to be open?
 
-|        Port         |                                   Purpose                                    |                    Direction                    |                                 Production exposure                                 |
-|---------------------|------------------------------------------------------------------------------|-------------------------------------------------|-------------------------------------------------------------------------------------|
-| **40840** (default) | gRPC - Publish, Subscribe, Status, Block Access APIs                         | Inbound from CNs, MNs, peer BNs; kubelet probes | Public (Tier 1: CNs + authorised subscribers; Tier 2: upstream BNs + subscribers)   |
-| **16007**           | Prometheus / OpenMetrics scrape                                              | Inbound from monitoring                         | Internal cluster only                                                               |
-| **5005**            | JVM remote debug (JDWP)                                                      | Inbound from debugger                           | **Must be denied in production** - enabling JDWP significantly degrades performance |
-| Outbound (dynamic)  | Backfill plugin dials peer Block Node subscribe API (destination port 40840) | Outbound to peer BNs                            | Required if backfill plugin is enabled                                              |
-| Outbound (dynamic)  | RSA Bootstrap Plugin fetches RSA address book from Mirror Node               | Outbound to Mirror Node                         | Required if roster-bootstrap-rsa plugin is enabled                                  |
+|                                Port                                |                                  Purpose                                  |                     Direction                      |                                 Production exposure                                 |
+|--------------------------------------------------------------------|---------------------------------------------------------------------------|----------------------------------------------------|-------------------------------------------------------------------------------------|
+| **Publish API** (default `40840`; `40984` in the LFH profile)      | gRPC - Consensus Nodes stream blocks                                      | Inbound from CNs                                   | Public to the Consensus Nodes that stream to this node (Tier 1)                     |
+| **Subscribe API** (default `40840`; `40980` in the LFH profile)    | gRPC - block stream subscriptions                                         | Inbound from MNs, downstream BNs, peer BN backfill | Public to authorized subscribers                                                    |
+| **Status API** (default `40840`; `40982` in the LFH profile)       | gRPC - `serverStatus`                                                     | Inbound from CNs, MNs, peer BNs                    | Public to every client of the Publish and Subscribe APIs                            |
+| **Block Access API** (default `40840`; `40981` in the LFH profile) | gRPC - `getBlock`                                                         | Inbound from clients                               | Public to authorized clients                                                        |
+| **Health** (`40983` in every profile)                              | HTTP - `/healthz/livez`, `/healthz/readyz`                                | Inbound from kubelet probes                        | Internal only - the chart adds no Service for it by default                         |
+| **16007**                                                          | Prometheus / OpenMetrics scrape                                           | Inbound from monitoring                            | Internal cluster only                                                               |
+| **5005**                                                           | JVM remote debug (JDWP)                                                   | Inbound from debugger                              | **Must be denied in production** - enabling JDWP significantly degrades performance |
+| Outbound (dynamic)                                                 | Backfill plugin dials each peer Block Node's Subscribe API and Status API | Outbound to peer BNs                               | Required if backfill plugin is enabled                                              |
+| Outbound (dynamic)                                                 | RSA Bootstrap Plugin fetches RSA address book from Mirror Node            | Outbound to Mirror Node                            | Required if roster-bootstrap-rsa plugin is enabled                                  |
+
+With the base chart, every gRPC API shares one port (`SERVER_PORT`, default `40840`). The LFH
+profile, or your own `blockNode.ports` values, gives each API its own port (see
+[How do I configure the API ports?](#how-do-i-configure-the-api-ports)). The health endpoints
+have used their own port (`HEALTH_PORT`, default `40983`) since Block Node 0.39.0, whatever the
+profile. For a peer that uses per-service ports, set `subscribePort` and `statusPort` on its entry
+in the backfill sources.
 
 The Block Node does not terminate TLS in-process; TLS is handled upstream by a Kubernetes
 Ingress or load balancer.
@@ -79,10 +90,12 @@ Ingress or load balancer.
 
 ### What are the expected inbound and outbound traffic flows?
 
-**Inbound (port 40840):**
-- Consensus Nodes push block streams (Tier 1 only - requires `stream-publisher` plugin)
-- Mirror Nodes and downstream Block Nodes subscribe to block streams
-- All clients call `serverStatus` to discover available block ranges
+**Inbound (gRPC API ports - `40840` with the base chart, or the per-service ports above):**
+- Consensus Nodes push block streams to the Publish API (Tier 1 only - requires `stream-publisher` plugin)
+- Mirror Nodes and downstream Block Nodes subscribe to block streams through the Subscribe API
+- All clients call `serverStatus` on the Status API to discover available block ranges
+
+**Inbound (health port `40983`):**
 - Kubernetes kubelet issues HTTP GET liveness and readiness probes
 
 **Inbound (port 16007):**
@@ -167,12 +180,12 @@ deployment environment requires it.
 
 ### What is the difference between node types (Full Node, Rolling-History, Light Node, Archive Server)?
 
-|        Type         |                     History retained                      |                          Typical use                          |
-|---------------------|-----------------------------------------------------------|---------------------------------------------------------------|
-| **Full Node**       | All history from genesis on local storage                 | Tier 1 mainnet - `plugin-profile-lfh` or `plugin-profile-all` |
-| **Rolling-History** | Recent history only (configurable window, e.g. 7–90 days) | Tier 2 - low-cost redistribution                              |
-| **Light Node**      | Minimal - health and status only                          | Development, testing, testnet                                 |
-| **Archive Server**  | Cold storage - no live streaming                          | Offline archival                                              |
+|        Type         |                     History retained                      |              Typical use              |
+|---------------------|-----------------------------------------------------------|---------------------------------------|
+| **Full Node**       | All history from genesis on local storage                 | Tier 1 mainnet - `plugin-profile-lfh` |
+| **Rolling-History** | Recent history only (configurable window, e.g. 7–90 days) | Tier 2 - low-cost redistribution      |
+| **Light Node**      | Minimal - health and status only                          | Development, testing, testnet         |
+| **Archive Server**  | Cold storage - no live streaming                          | Offline archival                      |
 
 > See [Block Node Types and Tiers](../../Block-Node-Types.md) for full details.
 
@@ -198,17 +211,19 @@ Three paths are available:
 Select a pre-built Helm values override from
 [`charts/block-node-server/values-overrides/`](https://github.com/hiero-ledger/hiero-block-node/tree/main/charts/block-node-server/values-overrides):
 
-|         Profile          |                                                   Use                                                    |
-|--------------------------|----------------------------------------------------------------------------------------------------------|
-| `plugin-profile-lfh`     | Tier 1 - full history on local NVMe + HDD                                                                |
-| `plugin-profile-rfh`     | Remote archival - cloud storage backend                                                                  |
-| `plugin-profile-all`     | Full history local + cloud backup *(testing only - plugins may conflict and produce unexpected results)* |
-| `plugin-profile-minimal` | Development / testnet - health and status only                                                           |
+|         Profile          |                                                                               Use                                                                               |
+|--------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `plugin-profile-lfh`     | Tier 1 - full history on local NVMe + HDD                                                                                                                       |
+| `plugin-profile-rfh`     | Cloud archive only (Remote Full History) - receives blocks only through backfill, no local block storage, no Consensus Node stream                              |
+| `plugin-profile-all`     | Testing only - full history local plus cloud archive (`plugin-profile-lfh` plus the cloud storage plugins); plugins may conflict and produce unexpected results |
+| `plugin-profile-minimal` | Checking that the core starts - cannot receive, store, or serve blocks, so not a working Block Node                                                             |
 
 For **Tier 2**, start from `plugin-profile-lfh` and remove `stream-publisher` from
 `plugins.names`. The presence of `stream-publisher` is the key difference between
 Tier 1 and Tier 2.
 
+> See [Choosing Block Node Plugins](../operations/choosing-block-node-plugins.md) for what each plugin does and which ones a working node needs.
+>
 > See [Configuration Reference](../configuration.md) for full details.
 
 ### How do I configure the API ports?
@@ -281,20 +296,29 @@ the `blocknode_` prefix. Metric categories include:
 
 Three methods:
 
-1. **HTTP health probes:**
+1. **HTTP health probes** on the health port (`40983`, not a gRPC API port):
 
    ```
-   GET http://<host>:40840/healthz/livez   → 200 OK (running) / 503 (not running)
-   GET http://<host>:40840/healthz/readyz  → 200 OK (ready)  / 503 (not ready)
+   GET http://<host>:40983/healthz/livez   → 200 OK (running) / 503 (not running)
+   GET http://<host>:40983/healthz/readyz  → 200 OK (ready)  / 503 (not ready)
    ```
-2. **Block range via gRPC:**
+
+   The chart adds no Service for the health port by default, so run these from inside the
+   cluster or through `kubectl port-forward -n <namespace> pod/<pod-name> 40983:40983`.
+
+2. **Block range via gRPC** on the Status API port (`40840` with the base chart; `40982` in the
+   LFH profile):
 
    ```bash
-   grpcurl -plaintext -d '{}' <host>:40840 \
+   grpcurl -plaintext -import-path ~/bn-proto -proto block-node/api/node_service.proto \
+     -d '{}' <host>:<status-api-port> \
      org.hiero.block.api.BlockNodeService/serverStatus
    ```
 
-   Check that `lastAvailableBlock` is advancing.
+   The Block Node does not expose gRPC server reflection, so `grpcurl` needs the Block Node
+   protos (`~/bn-proto` here). See
+   [Download the proto bundle](../api-quickstart.md#download-the-proto-bundle). Check that
+   `lastAvailableBlock` is advancing.
 
 3. **Metrics:**
 
@@ -310,11 +334,12 @@ Three methods:
 
 |   Probe   |             Default URL              | HTTP method |
 |-----------|--------------------------------------|-------------|
-| Liveness  | `http://<host>:40840/healthz/livez`  | GET         |
-| Readiness | `http://<host>:40840/healthz/readyz` | GET         |
+| Liveness  | `http://<host>:40983/healthz/livez`  | GET         |
+| Readiness | `http://<host>:40983/healthz/readyz` | GET         |
 
 Both paths are configurable via `blockNode.health.liveness.endpoint` and
-`blockNode.health.readiness.endpoint` in Helm values.
+`blockNode.health.readiness.endpoint` in Helm values. The port is `blockNode.ports.health`
+(`HEALTH_PORT`, default `40983`), and the chart points both probes at it.
 
 > See [Configuration Reference](../configuration.md) for full details.
 
@@ -586,17 +611,17 @@ Resource names are based on the Helm release name (default: `block-node-server`)
 
 The Block Node public API protos live in `protobuf-sources/src/main/proto/block-node/api/`:
 
-|               Proto file               |                                           Services / messages defined                                           |
-|----------------------------------------|-----------------------------------------------------------------------------------------------------------------|
-| `block_stream_publish_service.proto`   | `BlockStreamPublishService.publishBlockStream` - CN → BN ingestion                                              |
-| `block_stream_subscribe_service.proto` | `BlockStreamSubscribeService.subscribeBlockStream` - MN / Tier 2 consumption                                    |
-| `block_access_service.proto`           | `BlockAccessService.getBlock` - random-access single-block retrieval                                            |
-| `node_service.proto`                   | `BlockNodeService.serverStatus` / `serverStatusDetail` - metadata and health                                    |
-| `state_service.proto`                  | `StateService.getKV`/`getSingleton`/`getQueue` - *(defined; not yet implemented)*                               |
-| `proof_service.proto`                  | `ProofService` - block content and state proofs *(not yet implemented)*                                         |
-| `reconnect_service.proto`              | `ReconnectService.reconnect()` - provides state + block data to lagging Consensus Nodes *(not yet implemented)* |
-| `network-data.proto`                   | Shared network endpoint message types: `NetworkData`, `NetworkConnection`                                       |
-| `shared_message_types.proto`           | Shared message types: `BlockItemSet`, `BlockProof`, `EndOfStream`, etc.                                         |
+|               Proto file               |                                                 Services / messages defined                                                 |
+|----------------------------------------|-----------------------------------------------------------------------------------------------------------------------------|
+| `block_stream_publish_service.proto`   | `BlockStreamPublishService.publishBlockStream` - CN → BN ingestion                                                          |
+| `block_stream_subscribe_service.proto` | `BlockStreamSubscribeService.subscribeBlockStream` - MN / Tier 2 consumption                                                |
+| `block_access_service.proto`           | `BlockAccessService.getBlock` - random-access single-block retrieval                                                        |
+| `node_service.proto`                   | `BlockNodeService.serverStatus` / `serverStatusDetail` / `getAddressBook` / `getTssData` - metadata, health and roster data |
+| `state_service.proto`                  | `StateService.getKV`/`getSingleton`/`getQueue` - *(defined; not yet implemented)*                                           |
+| `proof_service.proto`                  | `ProofService` - block content and state proofs *(not yet implemented)*                                                     |
+| `reconnect_service.proto`              | `ReconnectService.reconnect()` - provides state + block data to lagging Consensus Nodes *(not yet implemented)*             |
+| `network-data.proto`                   | Shared network endpoint message types: `NetworkData`, `NetworkConnection`                                                   |
+| `shared_message_types.proto`           | Shared message types: `BlockItemSet`, `BlockProof`, `EndOfStream`, etc.                                                     |
 
 The BN API protos are defined locally in `protobuf-sources/src/main/proto/block-node/api/`
 within this repository. The Consensus Node protos (pulled for combined artifact generation)
@@ -622,24 +647,24 @@ The `tools-and-tests/` directory contains:
 
 Each plugin is identified by its `plugins.names` key (used in Helm configuration):
 
-|       Plugin name        |                                        Feature provided                                        |             Tier required             |
-|--------------------------|------------------------------------------------------------------------------------------------|---------------------------------------|
-| `stream-publisher`       | Accepts block streams from Consensus Nodes (`publishBlockStream` RPC)                          | Tier 1 only - **remove for Tier 2**   |
-| `stream-subscriber`      | Serves block streams to Mirror Nodes and downstream Block Nodes (`subscribeBlockStream` RPC)   | Tier 1 and Tier 2                     |
-| `block-access-service`   | Single-block random-access retrieval (`getBlock` RPC)                                          | Tier 1 and Tier 2                     |
-| `server-status`          | `serverStatus` and `serverStatusDetail` RPCs - block range, version, plugin list               | All deployments                       |
-| `health`                 | Kubernetes liveness (`/healthz/livez`) and readiness (`/healthz/readyz`) probes                | All deployments                       |
-| `block-verification`     | Verifies block proofs before persistence (TSS and RSA/WRB)                                     | All deployments                       |
-| `blocks-file-recent`     | Short-term block persistence on local NVMe with configurable retention policy                  | LFH and RFH profiles                  |
-| `blocks-file-historic`   | Long-term block persistence on local HDD (archive tier)                                        | LFH profile                           |
-| `cloud-storage-archive`  | Archives blocks to S3-compatible cloud storage (group files)                                   | RFH and cloud-backup profiles         |
-| `cloud-storage-download` | Recovers missing blocks from the bucket the Consensus Nodes upload blocks to                   | Optional                              |
-| `cloud-storage-expanded` | Uploads each verified block individually to S3-compatible storage                              | Optional                              |
-| `backfill`               | Fetches missing historical blocks from peer Block Nodes                                        | All production deployments            |
-| `roster-bootstrap-rsa`   | Loads the RSA node address book at startup for WRB block proof verification                    | Required for WRB cutover              |
-| `roster-bootstrap-tss`   | Loads TSS roster data for post-cutover block proof verification                                | Required post-cutover                 |
-| `facility-app-state`     | Owns and persists TSS data, address book history and block ranges; notifies plugins of changes | All deployments (core infrastructure) |
-| `facility-messaging`     | Internal LMAX Disruptor event bus - distributes block items to all plugins                     | All deployments (core infrastructure) |
+|       Plugin name        |                                                       Feature provided                                                        |             Tier required             |
+|--------------------------|-------------------------------------------------------------------------------------------------------------------------------|---------------------------------------|
+| `stream-publisher`       | Accepts block streams from Consensus Nodes (`publishBlockStream` RPC)                                                         | Tier 1 only - **remove for Tier 2**   |
+| `stream-subscriber`      | Serves block streams to Mirror Nodes and downstream Block Nodes (`subscribeBlockStream` RPC)                                  | Tier 1 and Tier 2                     |
+| `block-access-service`   | Single-block random-access retrieval (`getBlock` RPC)                                                                         | Tier 1 and Tier 2                     |
+| `server-status`          | `serverStatus`, `serverStatusDetail`, `getAddressBook` and `getTssData` RPCs - block range, version, plugin list, roster data | All deployments                       |
+| `health`                 | Kubernetes liveness (`/healthz/livez`) and readiness (`/healthz/readyz`) probes                                               | All deployments                       |
+| `block-verification`     | Verifies block proofs before persistence (TSS and RSA/WRB)                                                                    | All deployments                       |
+| `blocks-file-recent`     | Short-term block persistence on local NVMe with configurable retention policy                                                 | LFH and RFH profiles                  |
+| `blocks-file-historic`   | Long-term block persistence on local HDD (archive tier)                                                                       | LFH profile                           |
+| `cloud-storage-archive`  | Archives blocks to S3-compatible cloud storage (group files)                                                                  | RFH and cloud-backup profiles         |
+| `cloud-storage-download` | Recovers missing blocks from the bucket the Consensus Nodes upload blocks to                                                  | Optional                              |
+| `cloud-storage-expanded` | Uploads each verified block individually to S3-compatible storage                                                             | Optional                              |
+| `backfill`               | Fetches missing historical blocks from peer Block Nodes                                                                       | All production deployments            |
+| `roster-bootstrap-rsa`   | Loads the RSA node address book at startup for WRB block proof verification                                                   | Required for WRB cutover              |
+| `roster-bootstrap-tss`   | Loads TSS roster data for post-cutover block proof verification                                                               | Required post-cutover                 |
+| `facility-app-state`     | Owns and persists TSS data, address book history and block ranges; notifies plugins of changes                                | All deployments (core infrastructure) |
+| `facility-messaging`     | Internal LMAX Disruptor event bus - distributes block items to all plugins                                                    | All deployments (core infrastructure) |
 
 > Both `roster-bootstrap-rsa` and `roster-bootstrap-tss` are included in the default plugin list. If
 > no bootstrap file or source URL is configured, each plugin logs a message and exits without

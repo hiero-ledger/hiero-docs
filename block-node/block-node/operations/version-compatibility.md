@@ -67,7 +67,7 @@ for the procedure.
 
 ## Compatibility fence at BN 0.41.0 / CN 0.77.0 / MN 0.162.0
 
-BN 0.41.0 and MN 0.162.0 changed the Merkle Mountain Top hasher (defined by [HIP-1424](https://hips.hedera.com/hip/hip-1424)) to
+BN 0.41.0 and MN 0.162.0 changed the Merkle Mountain Top hasher (defined by [HIP-1424](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1424.md)) to
 always use a fixed 16-leaf tree, which changes how block hashes are computed. All three
 components must cross this fence together:
 
