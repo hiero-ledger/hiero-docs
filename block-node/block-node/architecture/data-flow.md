@@ -18,12 +18,14 @@ Detailed Steps:
    pool of threads managed by the `BlockMessagingFacility`, reducing context switching for efficient scalability.
 5. `VerificationServicePlugin` process Block Items building the block merkle tree and verifying it upon receipt of a
    block proof.
-   - This plugin publishes a `VerificationNotification` upon successful verification.
-6. `BlockFilesRecentPlugin` listens for a `VerificationNotification` and persists a verified block accordingly. It also
-   publishes a `PersistedNotification` upon completion.
+   - This plugin sends a `VerifiedBlockEvent` on the verified block ring upon successful verification, and a
+     `VerificationNotification` on the block notification ring when verification fails.
+6. `BlockFileRecentPlugin` is registered as a verified block handler: it receives each `VerifiedBlockEvent` and
+   persists the verified block. It also publishes a `PersistedNotification` upon completion.
 7. StreamPublisherPlugin responds to a notifications asynchronously and sends responses back to the gRPC client
    - on a successful `PersistedNotification` it sends an acknowledgment.
-   - on a failed `VerificationNotification` or failed `PersistedNotification` it sends a failure message.
+   - on a `VerificationNotification` (a failed verification) or failed `PersistedNotification` it sends a failure
+     message.
 
 Note: Each plugin processes items independently making use of thread isolation
 
@@ -196,7 +198,7 @@ sequenceDiagram
         Fetcher->>Fetcher: recordBlocksReceived — reset failures, record latency in healthMap
         Fetcher-->>Runner: List of BlockUnparsed
         loop Each fetched block
-            Runner->>Messaging: sendBackfilledBlockNotification
+            Runner->>Messaging: sendUnverifiedBlock
         end
         Messaging-->>Plugin: PersistedNotification (backfill source)
         Plugin->>Plugin: decrement pending, increment backfilled counters
@@ -231,10 +233,10 @@ Detailed Steps:
    the local persistence pipeline.
 6. **Fetch success**: on successful completion `BackfillFetcher` records the result in its `healthMap`
    (`SourceHealth` record), resetting the failure counter and accumulating latency. Each fetched block is then
-   dispatched to `BlockMessagingFacility` via `sendBackfilledBlockNotification`. `VerificationServicePlugin`
-   verifies it and `BlockFileRecentPlugin` persists it — mirroring the publish path. When the
-   `PersistedNotification` arrives tagged with a backfill source, the plugin decrements `backfill_pending_blocks`
-   and increments `backfill_blocks_backfilled`.
+   dispatched to `BlockMessagingFacility` via `sendUnverifiedBlock`. `VerificationServicePlugin`
+   verifies it and sends it on the verified block ring, where `BlockFileRecentPlugin` persists it, mirroring the
+   publish path. When the `PersistedNotification` arrives tagged with a backfill source, the plugin decrements
+   `backfill_pending_blocks` and increments `backfill_blocks_backfilled`.
 7. **Fetch failure**: on error or timeout `BackfillFetcher` increments the failure count and sets an exponential
    backoff window in `healthMap` for that peer. `BackfillRunner` retries with the next best peer (up to
    `maxRetries`), rerunning the `PriorityHealthBasedStrategy` selection with the updated health scores so that

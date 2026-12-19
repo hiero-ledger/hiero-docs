@@ -111,18 +111,19 @@ The inter-plugin event bus currently built using LMAX Disruptor ring buffers for
 - `registerBlockItemHandler(BlockItemHandler, cpuIntensive, name)` — subscribe with back-pressure; a slow handler slows the producer.
 - `registerNoBackpressureBlockItemHandler(...)` — subscribe without back-pressure; if the handler falls 80% behind, `onTooFarBehindError()` is called instead of blocking the producer.
 
-**Block Notifications** — five typed notification events for block lifecycle milestones:
+**Block Notifications**: typed events for block lifecycle milestones. `UnverifiedBlockEvent` and `VerifiedBlockEvent` travel on ring buffers of their own; all the others travel on the block notification ring:
 
-|               Notification               |       Sender        |                                        Meaning                                         |
-|------------------------------------------|---------------------|----------------------------------------------------------------------------------------|
-| `VerificationNotification`               | Verification plugin | Block passed or failed cryptographic verification.                                     |
-| `PersistedNotification`                  | Storage plugins     | Block has been durably written by a provider.                                          |
-| `BackfilledBlockNotification`            | Backfill plugin     | A previously missing block was retrieved and stored.                                   |
-| `NewestBlockKnownToNetworkNotification`  | Publisher plugin    | Consensus Node has reported the latest known block header.                             |
-| `NextExpectedPublisherBlockNotification` | Publisher plugin    | A publisher was told this node is behind it; carries the next block this node expects. |
-| `PublisherStatusUpdateNotification`      | Publisher plugin    | Publisher connection state changed.                                                    |
+|               Notification               |              Sender              |                                        Meaning                                         |
+|------------------------------------------|----------------------------------|----------------------------------------------------------------------------------------|
+| `VerificationNotification`               | Verification plugin              | Block failed cryptographic verification; carries no block data.                        |
+| `VerifiedBlockEvent`                     | Verification plugin              | A whole block that passed verification, on a ring buffer of its own.                   |
+| `PersistedNotification`                  | Storage plugins                  | Block has been durably written by a provider.                                          |
+| `UnverifiedBlockEvent`                   | Backfill, cloud storage download | A whole block that is not verified yet and does not come from the live publisher.      |
+| `NewestBlockKnownToNetworkNotification`  | Publisher plugin                 | Consensus Node has reported the latest known block header.                             |
+| `NextExpectedPublisherBlockNotification` | Publisher plugin                 | A publisher was told this node is behind it; carries the next block this node expects. |
+| `PublisherStatusUpdateNotification`      | Publisher plugin                 | Publisher connection state changed.                                                    |
 
-Any plugin may subscribe to notifications via `registerBlockNotificationHandler(BlockNotificationHandler, ...)`.
+Any plugin may subscribe to notifications via `registerBlockNotificationHandler(BlockNotificationHandler, ...)`. Every such handler receives verification failures through `handleFailedVerification`. Blocks that passed verification reach only the handlers registered with `registerVerifiedBlockHandler`, through `handleVerifiedBlock`, and unverified blocks reach only the handlers registered with `registerUnverifiedBlockHandler`, through `handleUnverifiedBlock`.
 
 #### `HealthFacility`
 
@@ -381,7 +382,7 @@ BlockMessagingFacility
 
 ### Inter-Plugin Messaging
 
-Unchanged from the previous architecture. The `BlockMessagingFacility` plugin provides two independent LMAX Disruptor ring buffers:
+Unchanged from the previous architecture. The `BlockMessagingFacility` plugin provides four independent LMAX Disruptor ring buffers:
 
 ```
 Publisher Plugin
@@ -394,15 +395,35 @@ Publisher Plugin
       ▼           ▼
  Subscriber    Verification    ...  (N handlers, each with optional back-pressure)
 
-Block Lifecycle Events (verification, persistence, backfill, etc.)
+Block Lifecycle Events (verification failures, persistence, etc.)
       │
-      ▼  sendBlockVerification() / sendBlockPersisted() / ...
+      ▼  sendFailedBlockVerification() / sendBlockPersisted() / ...
 ┌────────────────────────────┐
 │  Block Notification Buffer  │  (Disruptor ring)
 └────────────────────────────┘
       │           │
       ▼           ▼
   Subscriber   Publisher   ...  (N handlers)
+
+Backfill / Cloud Storage Download / Other Plugins
+      │
+      ▼  sendUnverifiedBlock()
+┌────────────────────────────┐
+│  Unverified Block Buffer   │  (Disruptor ring)
+└────────────────────────────┘
+      │
+      ▼
+ Verification   (handlers registered with registerUnverifiedBlockHandler)
+
+Verification
+      │
+      ▼  sendVerifiedBlock()
+┌────────────────────────────┐
+│  Verified Block Buffer     │  (Disruptor ring)
+└────────────────────────────┘
+      │           │
+      ▼           ▼
+   Storage   State Management   (handlers registered with registerVerifiedBlockHandler)
 ```
 
 Handlers registered with back-pressure (default) slow the producer if they fall behind. Handlers registered without back-pressure (`NoBackPressureBlockItemHandler`) receive `onTooFarBehindError()` when they fall more than 80% of the ring size behind.

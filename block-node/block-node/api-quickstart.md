@@ -10,6 +10,8 @@ live block stream. This guide walks through making your first API call from the 
 |---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------|-------------------------------------------------------------------------------------------|
 | [`BlockNodeService`](https://github.com/hiero-ledger/hiero-block-node/blob/main/protobuf-sources/src/main/proto/block-node/api/node_service.proto)                              | `serverStatus`         | Returns the block number range available on this node and basic version info. Start here. |
 | [`BlockNodeService`](https://github.com/hiero-ledger/hiero-block-node/blob/main/protobuf-sources/src/main/proto/block-node/api/node_service.proto)                              | `serverStatusDetail`   | Returns software version, stream proto version, and the list of installed plugins.        |
+| [`BlockNodeService`](https://github.com/hiero-ledger/hiero-block-node/blob/main/protobuf-sources/src/main/proto/block-node/api/node_service.proto)                              | `getAddressBook`       | Returns the address book (node ids and RSA keys), and its history unless excluded.        |
+| [`BlockNodeService`](https://github.com/hiero-ledger/hiero-block-node/blob/main/protobuf-sources/src/main/proto/block-node/api/node_service.proto)                              | `getTssData`           | Returns the TSS data (ledger id and roster) of this node.                                 |
 | [`BlockAccessService`](https://github.com/hiero-ledger/hiero-block-node/blob/main/protobuf-sources/src/main/proto/block-node/api/block_access_service.proto)                    | `getBlock`             | Retrieves a single block by block number, or the latest block.                            |
 | [`BlockStreamSubscribeService`](https://github.com/hiero-ledger/hiero-block-node/blob/main/protobuf-sources/src/main/proto/block-node/api/block_stream_subscribe_service.proto) | `subscribeBlockStream` | Streams a range of blocks, or streams new blocks live as they arrive.                     |
 
@@ -54,12 +56,12 @@ All `grpcurl` commands below assume you are running from `~/bn-proto`.
 Each Block Node service listens on its own dedicated port. All three public networks (previewnet,
 testnet, and mainnet) are deployed with per-service ports.
 
-|                          Service                          | Port  |  Protocol  |
-|-----------------------------------------------------------|-------|------------|
-| `BlockStreamSubscribeService` (`subscribeBlockStream`)    | 40980 | gRPC (h2c) |
-| `BlockAccessService` (`getBlock`)                         | 40981 | gRPC (h2c) |
-| `BlockNodeService` (`serverStatus`, `serverStatusDetail`) | 40982 | gRPC (h2c) |
-| Health (`/healthz/livez`, `/healthz/readyz`)              | 40983 | HTTP       |
+|                                          Service                                          | Port  |  Protocol  |
+|-------------------------------------------------------------------------------------------|-------|------------|
+| `BlockStreamSubscribeService` (`subscribeBlockStream`)                                    | 40980 | gRPC (h2c) |
+| `BlockAccessService` (`getBlock`)                                                         | 40981 | gRPC (h2c) |
+| `BlockNodeService` (`serverStatus`, `serverStatusDetail`, `getAddressBook`, `getTssData`) | 40982 | gRPC (h2c) |
+| Health (`/healthz/livez`, `/healthz/readyz`)                                              | 40983 | HTTP       |
 
 Connect with `-plaintext` for all public endpoints - TLS is terminated upstream at the load balancer.
 
@@ -90,7 +92,7 @@ Connect with `-plaintext` for all public endpoints - TLS is terminated upstream 
 | `82.223.201.227`  | 1    |
 
 Additional mainnet operators are being onboarded; the list will grow as more come online. With
-[HIP-1137](https://hips.hedera.com/hip/hip-1137) live, the full roster is queryable
+[HIP-1137](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1137.md) live, the full roster is queryable
 on-chain via the Mirror Node REST API at `/api/v1/network/registered-nodes`.
 
 No API key or authentication token is required for the public endpoints listed above.
@@ -120,8 +122,8 @@ The response includes `firstAvailableBlock` and `lastAvailableBlock`.
 
 ### 2. Get extended node status
 
-`serverStatusDetail` returns the Block Node software version, stream proto version, and the
-list of installed plugins with their versions.
+`serverStatusDetail` returns the Block Node software version, stream proto version, the
+list of installed plugins with their versions, and the available and stored block ranges.
 
 ```bash
 grpcurl -plaintext -emit-defaults \
@@ -131,6 +133,41 @@ grpcurl -plaintext -emit-defaults \
   s01.test.blk.sgp.lat.ope.eng.hashgraph.io:40982 \
   org.hiero.block.api.BlockNodeService/serverStatusDetail
 ```
+
+A request with no fields returns every part. To keep the response small, set the exclude flags:
+`exclude_versions`, `exclude_available_ranges` and `exclude_stored_ranges`. For example, to ask only for the
+available ranges:
+
+```bash
+grpcurl -plaintext -emit-defaults \
+  -import-path . \
+  -proto block-node/api/node_service.proto \
+  -d '{"exclude_versions": true, "exclude_stored_ranges": true}' \
+  s01.test.blk.sgp.lat.ope.eng.hashgraph.io:40982 \
+  org.hiero.block.api.BlockNodeService/serverStatusDetail
+```
+
+`serverStatusDetail` also still returns the TSS data, the latest address book and the address book history. Those
+fields are deprecated and are not provided as of release 0.49. Use the calls below instead.
+
+#### Address book and TSS data
+
+`getAddressBook` returns the address book (node ids and RSA public keys) and `getTssData` returns the TSS data (ledger
+id and roster). `getAddressBook` returns the latest value and, unless `exclude_history` is set, the history by block
+range. `getTssData` returns only the latest value for now.
+
+```bash
+grpcurl -plaintext -emit-defaults \
+  -import-path . \
+  -proto block-node/api/node_service.proto \
+  -d '{"exclude_history": true}' \
+  s01.test.blk.sgp.lat.ope.eng.hashgraph.io:40982 \
+  org.hiero.block.api.BlockNodeService/getAddressBook
+```
+
+Use `org.hiero.block.api.BlockNodeService/getTssData` for the TSS data. If the node has no data yet the response is
+valid and the fields are empty. A node on an older version does not have these calls and answers `NOT_FOUND` (or
+`UNIMPLEMENTED` through a non-PBJ proxy); call `serverStatusDetail` instead.
 
 ### 3. Retrieve a single block
 

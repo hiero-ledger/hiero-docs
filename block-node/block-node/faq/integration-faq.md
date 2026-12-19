@@ -117,7 +117,8 @@ The subscriber **may retry with exponential backoff** against the same BN, or
 Clients may avoid this result by checking for gaps client-side. Gaps are reported
 clearly when calling `serverStatusDetail`, which returns `available_ranges` covering
 all blocks available on that node. If the node has all blocks it will return a single
-range from `0` through the latest persisted block.
+range from `0` through the latest persisted block. To keep the response small, set `exclude_versions` and
+`exclude_stored_ranges` in the request.
 
 The Subscribe API stream at the live edge, because it is live and unverified, _may_
 deliver blocks out of order, but _should_ deliver the out-of-order block within a
@@ -194,14 +195,18 @@ which Block Node(s) to stream to. Location:
 }
 ```
 
-|            Field            | Required |                                    Description                                    |
-|-----------------------------|----------|-----------------------------------------------------------------------------------|
-| `address`                   | ✅        | Hostname or IP of the Block Node                                                  |
-| `streamingPort`             | ✅        | Port for block stream publishing (default 40840)                                  |
-| `servicePort`               | ✅        | Port for service APIs like `serverStatus` (defaults to `streamingPort`)           |
-| `priority`                  | ✅        | Lower value = higher priority; nodes with the same priority are selected randomly |
-| `messageSizeSoftLimitBytes` | ❌        | Soft limit on per-request payload size; default 2,097,152 bytes (2 MB)            |
-| `messageSizeHardLimitBytes` | ❌        | Hard limit on per-item payload size; default 131,072,000 bytes (125 MB)           |
+This example is for a Block Node on the base chart, where every gRPC API shares port `40840`.
+For a Block Node with per-service ports, such as the LFH profile, use `"streamingPort": 40984`
+and `"servicePort": 40982`.
+
+|            Field            | Required |                                                 Description                                                 |
+|-----------------------------|----------|-------------------------------------------------------------------------------------------------------------|
+| `address`                   | ✅        | Hostname or IP of the Block Node                                                                            |
+| `streamingPort`             | ✅        | The Block Node's Publish API port (default 40840; `40984` in the LFH profile)                               |
+| `servicePort`               | ❌        | The Block Node's Status API port (`serverStatus`); defaults to `streamingPort` (`40982` in the LFH profile) |
+| `priority`                  | ✅        | Lower value = higher priority; nodes with the same priority are selected randomly                           |
+| `messageSizeSoftLimitBytes` | ❌        | Soft limit on per-request payload size; default 2,097,152 bytes (2 MB)                                      |
+| `messageSizeHardLimitBytes` | ❌        | Hard limit on per-item payload size; default 131,072,000 bytes (125 MB)                                     |
 
 > See [Configure Consensus Node Streaming](../operations/consensus-node-to-block-node-configuration.md) for more details.
 
@@ -281,13 +286,13 @@ const adminKey = PrivateKey.generateED25519();
 Mirror Nodes transition from **polling record files from cloud storage** to **subscribing
 to a long-lived gRPC stream from a Block Node**:
 
-|    Dimension     |         Before cutover (record stream)         |                                  After cutover (block stream)                                  |
-|------------------|------------------------------------------------|------------------------------------------------------------------------------------------------|
-| Transport        | Poll GCS / S3 buckets                          | Subscribe to Block Node via gRPC                                                               |
-| Encoding         | `.rcd` + sidecar + signature files             | `BlockItem` messages in a single stream                                                        |
-| Verification     | Per-node RSA signatures, majority verification | Single `BlockProof` per block                                                                  |
-| Source discovery | Operator-configured bucket URL                 | On-chain registry ([HIP-1137](https://hips.hedera.com/hip/hip-1137)) or operator-supplied list |
-| Switch trigger   | Manual reconfiguration                         | Automatic on HAPI version ≥ 0.76.0 (Mirror Node v0.155+)                                       |
+|    Dimension     |         Before cutover (record stream)         |                                                          After cutover (block stream)                                                           |
+|------------------|------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------|
+| Transport        | Poll GCS / S3 buckets                          | Subscribe to Block Node via gRPC                                                                                                                |
+| Encoding         | `.rcd` + sidecar + signature files             | `BlockItem` messages in a single stream                                                                                                         |
+| Verification     | Per-node RSA signatures, majority verification | Single `BlockProof` per block                                                                                                                   |
+| Source discovery | Operator-configured bucket URL                 | On-chain registry ([HIP-1137](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-1137.md)) or operator-supplied list |
+| Switch trigger   | Manual reconfiguration                         | Automatic on HAPI version ≥ 0.76.0 (Mirror Node v0.155+)                                                                                        |
 
 > See [Record Stream to Block Stream Migration](../record-stream-to-block-stream-migration.md) for more details.
 

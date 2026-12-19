@@ -44,7 +44,7 @@ Blocks and how it handles exception cases when they arise.
 <dl>
   <dt>BlockItems</dt>
   <dd>The `Block` description and protobuf definition are maintained in the
-  `hedera-protobuf` <a href="https://github.com/hashgraph/hedera-protobufs/blob/continue-block-node/documents/api/block/stream/block.md">project</a>.</dd>
+  consensus node <a href="https://github.com/hiero-ledger/hiero-consensus-node/blob/main/hapi/hedera-protobuf-java-api/src/main/proto/block/stream/block.proto">HAPI protobufs</a>.</dd>
 
   <dt>BlockItemUnparsed</dt>
   <dd>A partially parsed version of a `BlockItem` that can be stored, hashed, or
